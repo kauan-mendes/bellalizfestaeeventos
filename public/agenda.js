@@ -203,12 +203,15 @@ async function updateBooking(entry, action) {
     for (const button of byId('list').querySelectorAll('[data-booking-id]')) {
       if (button.dataset.bookingId === entry.id) button.disabled = true;
     }
-    const {data, error} = await db.from('booking_requests')
-      .update({status: action.status}).eq('id', entry.id).eq('status', entry.status).select('id');
+    const table = db.from('booking_requests');
+    const change = action.remove ? table.delete() : table.update({status: action.status});
+    const {data, error} = await change.eq('id', entry.id).eq('status', entry.status).select('id');
     if (error?.code === '23505') {
       listNotice.textContent = 'Esta data já tem um evento confirmado ou um bloqueio.';
     } else if (error || !data?.length) {
       listNotice.textContent = 'Não foi possível salvar. A solicitação pode ter sido alterada.';
+    } else if (action.remove) {
+      listNotice.textContent = 'Registro excluído.';
     } else {
       listNotice.textContent = {
         pending: action.status === 'confirmed' ? 'Evento confirmado.' : 'Pedido recusado.',
@@ -243,10 +246,19 @@ function bookingCard(entry, canManage) {
   if (canManage && entry.status !== 'blocked') {
     const contact = document.createElement('p');
     contact.textContent = [entry.contact_name, entry.phone, entry.guests + ' convidados'].join(' · ');
-    row.append(contact, bookingNotes(entry));
+    const details = document.createElement('details');
+    details.className = 'booking-details';
+    const summary = document.createElement('summary');
+    summary.textContent = 'Observações internas';
+    details.append(summary, bookingNotes(entry));
+    row.append(contact, details);
   }
 
-  const actions = canManage ? bookingActions[entry.status] : undefined;
+  const actions = canManage ? [
+    ...(bookingActions[entry.status] ?? []),
+    { label: 'Excluir registro', tone: 'danger', remove: true,
+      prompt: 'Excluir permanentemente o registro de ' + dateLabel(entry.event_date) + ' e suas observações?' }
+  ] : undefined;
   if (actions) {
     const controls = document.createElement('div');
     controls.className = 'booking-actions';
@@ -271,17 +283,12 @@ async function loadRequests() {
   if (!activeId) return;
   const canManage = admin;
   const container = byId('list');
-  const {month: filterMonth, day, event, status} = values(filters);
+  const {date, event, status} = values(filters);
   container.setAttribute('aria-busy', 'true');
   const fields = canManage ? '*,booking_admin_notes(body)' : '*';
   let query = db.from('booking_requests').select(fields).order('event_date').order('created_at').order('id');
   if (canManage) {
-    if (filterMonth && day) query = query.eq('event_date', filterMonth + '-' + day);
-    else if (filterMonth) {
-      const [year, monthNumber] = filterMonth.split('-').map(Number);
-      const lastDay = dateKey(new Date(Date.UTC(year, monthNumber, 0)));
-      query = query.gte('event_date', filterMonth + '-01').lte('event_date', lastDay);
-    }
+    if (date) query = query.eq('event_date', date);
     if (event === 'other') {
       const categories = [...filters.elements.event.options].map((option) => option.value).filter((value) => value && value !== 'other');
       query = query.not('event_type', 'in', '(' + [...categories, 'Bloqueio administrativo'].map(JSON.stringify).join(',') + ')');
@@ -333,18 +340,6 @@ function bookingNotes(entry) {
   return form;
 }
 
-function updateDayOptions() {
-  const monthValue = filters.elements.month.value;
-  const days = filters.elements.day;
-  const previous = days.value;
-  const [year, monthNumber] = monthValue.split('-').map(Number);
-  const count = monthValue ? new Date(Date.UTC(year, monthNumber, 0)).getUTCDate() : 0;
-  days.replaceChildren(new Option('Mês inteiro', ''));
-  for (let day = 1; day <= count; day++) days.add(new Option(day, String(day).padStart(2, '0')));
-  days.value = Number(previous) <= count ? previous : '';
-  days.disabled = !monthValue;
-}
-
 function setClientFilter(profile) {
   clientFilter = profile;
   const label = byId('client-filter');
@@ -353,13 +348,9 @@ function setClientFilter(profile) {
 }
 
 filters.addEventListener('submit', (event) => event.preventDefault());
-filters.addEventListener('change', (event) => {
-  if (event.target === filters.elements.month) updateDayOptions();
-  loadRequests();
-});
+filters.addEventListener('change', loadRequests);
 filters.addEventListener('reset', () => setTimeout(() => {
   setClientFilter(undefined);
-  updateDayOptions();
   loadRequests();
 }, 0));
 

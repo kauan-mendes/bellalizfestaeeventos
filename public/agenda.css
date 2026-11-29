@@ -74,3 +74,13 @@
 .agenda textarea {display:block;width:100%;min-height:70px;resize:vertical;border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:8px;font:inherit}
 .agenda .booking-row form {max-width:600px}
 .agenda input:disabled,.agenda select:disabled {opacity:.65}
+
+#list {grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));align-items:start}
+#list .booking-row {padding:12px 14px;display:grid;gap:4px}
+#list .booking-heading h3 {margin:0;overflow-wrap:anywhere}
+#list .booking-date {margin:0}
+#list .booking-actions {gap:6px;margin-top:4px}
+#list .booking-actions .button,.booking-details .button {min-height:36px;padding:6px 12px;margin:0;font-size:.875rem}
+.booking-details summary {display:list-item;text-decoration:underline;text-underline-offset:3px;font-weight:700;padding:3px 0}
+.booking-details form {margin:4px 0 0;justify-items:start}
+.booking-details label {width:100%}
