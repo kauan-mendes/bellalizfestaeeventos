@@ -15,6 +15,11 @@ let user;
 let admin;
 let availabilityCall = 0;
 let requestCall = 0;
+let usersCall = 0;
+let authCall = 0;
+let usersOffset = 0;
+let clientFilter;
+let reserving = false;
 const updating = new Set();
 const filters = byId("booking-filters");
 const listNotice = byId("list-notice");
@@ -22,7 +27,7 @@ const listNotice = byId("list-notice");
 function selectDate(key) {
   chosen = key;
   byId('selection').textContent = key ? dateLabel(key)+' · 10h às 21h' : 'Selecione uma data';
-  byId('send').disabled = !key;
+  byId('send').disabled = !key || reserving;
   byId('block').disabled = !key;
   for (const button of byId('calendar').querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.date === key));
@@ -100,9 +105,10 @@ function submit(id, action) {
     const form = event.currentTarget;
     const button = form.querySelector('button');
     button.disabled = true;
+    if (id === 'request') reserving = true;
     try { await action(values(form),form); }
     catch { notice.textContent = 'Não foi possível concluir. Tente novamente.'; }
-    finally { button.disabled = id === 'request' && !chosen; }
+    finally { if (id === 'request') reserving = false; button.disabled = id === 'request' && !chosen; }
   });
 }
 const loginError = byId('login-error');
@@ -237,7 +243,7 @@ function bookingCard(entry, canManage) {
   if (canManage && entry.status !== 'blocked') {
     const contact = document.createElement('p');
     contact.textContent = [entry.contact_name, entry.phone, entry.guests + ' convidados'].join(' · ');
-    row.append(contact);
+    row.append(contact, bookingNotes(entry));
   }
 
   const actions = canManage ? bookingActions[entry.status] : undefined;
@@ -265,18 +271,23 @@ async function loadRequests() {
   if (!activeId) return;
   const canManage = admin;
   const container = byId('list');
-  const {from, to, status} = values(filters);
-  if (canManage && from && to && from > to) {
-    container.removeAttribute('aria-busy');
-    container.textContent = 'A data final precisa ser igual ou posterior à inicial.';
-    return;
-  }
+  const {month: filterMonth, day, event, status} = values(filters);
   container.setAttribute('aria-busy', 'true');
-  let query = db.from('booking_requests').select('*').order('event_date').order('created_at').order('id');
+  const fields = canManage ? '*,booking_admin_notes(body)' : '*';
+  let query = db.from('booking_requests').select(fields).order('event_date').order('created_at').order('id');
   if (canManage) {
-    if (from) query = query.gte('event_date', from);
-    if (to) query = query.lte('event_date', to);
+    if (filterMonth && day) query = query.eq('event_date', filterMonth + '-' + day);
+    else if (filterMonth) {
+      const [year, monthNumber] = filterMonth.split('-').map(Number);
+      const lastDay = dateKey(new Date(Date.UTC(year, monthNumber, 0)));
+      query = query.gte('event_date', filterMonth + '-01').lte('event_date', lastDay);
+    }
+    if (event === 'other') {
+      const categories = [...filters.elements.event.options].map((option) => option.value).filter((value) => value && value !== 'other');
+      query = query.not('event_type', 'in', '(' + [...categories, 'Bloqueio administrativo'].map(JSON.stringify).join(',') + ')');
+    } else if (event) query = query.eq('event_type', event);
     if (status) query = query.eq('status', status);
+    if (clientFilter) query = query.eq('user_id', clientFilter.user_id);
   }
   const {data, error} = await query;
   if (call !== requestCall || user?.id !== activeId) return;
@@ -291,18 +302,157 @@ async function loadRequests() {
   container.replaceChildren(cards);
 }
 
-filters.addEventListener('submit', (event) => event.preventDefault());
-filters.addEventListener('change', loadRequests);
-filters.addEventListener('reset', () => setTimeout(loadRequests, 0));
+function bookingNotes(entry) {
+  const form = document.createElement('form');
+  const label = document.createElement('label');
+  label.textContent = 'Observações internas';
+  const field = document.createElement('textarea');
+  field.rows = 2;
+  field.maxLength = 3000;
+  field.value = entry.booking_admin_notes?.body ?? entry.booking_admin_notes?.[0]?.body ?? '';
+  label.append(field);
+  const button = document.createElement('button');
+  button.className = 'button outline';
+  button.textContent = 'Salvar observações';
+  const feedback = document.createElement('p');
+  feedback.setAttribute('role', 'status');
+  form.append(label, button, feedback);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const {error} = await db.from('booking_admin_notes').upsert({booking_id: entry.id, body: field.value.trim()});
+      feedback.textContent = error ? 'Não foi possível salvar as observações.' : 'Observações salvas.';
+    } catch {
+      feedback.textContent = 'Falha de conexão. Tente salvar novamente.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return form;
+}
 
-async function saveRequest(entry) {
-  if(!chosen) return;
-  const {error}=await db.from('booking_requests').insert({...entry,event_date:chosen});
-  notice.textContent=error?.code==='23505'?'Já existe um pedido seu ou um bloqueio para essa data.':error?.message==='Esta data já está indisponível.'?error.message:error?'Não foi possível salvar. Confira os dados e tente novamente.':entry.status==='blocked'?'Data bloqueada.':'Solicitação enviada. Aguarde a confirmação.';
+function updateDayOptions() {
+  const monthValue = filters.elements.month.value;
+  const days = filters.elements.day;
+  const previous = days.value;
+  const [year, monthNumber] = monthValue.split('-').map(Number);
+  const count = monthValue ? new Date(Date.UTC(year, monthNumber, 0)).getUTCDate() : 0;
+  days.replaceChildren(new Option('Mês inteiro', ''));
+  for (let day = 1; day <= count; day++) days.add(new Option(day, String(day).padStart(2, '0')));
+  days.value = Number(previous) <= count ? previous : '';
+  days.disabled = !monthValue;
+}
+
+function setClientFilter(profile) {
+  clientFilter = profile;
+  const label = byId('client-filter');
+  label.hidden = !profile;
+  label.textContent = profile ? 'Agendas de ' + (profile.name || profile.email || 'usuário') : '';
+}
+
+filters.addEventListener('submit', (event) => event.preventDefault());
+filters.addEventListener('change', (event) => {
+  if (event.target === filters.elements.month) updateDayOptions();
+  loadRequests();
+});
+filters.addEventListener('reset', () => setTimeout(() => {
+  setClientFilter(undefined);
+  updateDayOptions();
+  loadRequests();
+}, 0));
+
+function showAdminSection(users) {
+  byId('tab-bookings').setAttribute('aria-pressed', String(!users));
+  byId('tab-users').setAttribute('aria-pressed', String(users));
+  byId('admin-users').hidden = !users;
+  byId('bookings-view').hidden = users;
+  if (users && admin) loadUsers();
+}
+
+async function loadUsers() {
+  const call = ++usersCall;
+  const list = byId('users-list');
+  const {data,error} = await db.rpc('booking_admin_users', {page_offset:usersOffset});
+  if (call !== usersCall || !admin) return;
+  byId('users-prev').disabled = usersOffset === 0;
+  byId('users-next').disabled = error || !data || data.length < 25;
+  list.textContent = error ? 'Não foi possível carregar os usuários.' : '';
+  if (error) return;
+  if (!data.length) list.textContent = 'Nenhum usuário nesta página.';
+  for (const profile of data) {
+    const card = document.createElement('article');
+    card.className = 'booking-row';
+    const title = document.createElement('h3');
+    title.textContent = profile.name || profile.email || 'Usuário';
+    const contact = document.createElement('p');
+    contact.textContent = [profile.email, profile.phone].filter(Boolean).join(' · ');
+    const address = document.createElement('p');
+    address.textContent = profile.street ? profile.street + ', ' + profile.street_number + ' · ' + profile.neighborhood : 'Endereço ainda não informado.';
+    const cpf = document.createElement('p');
+    cpf.textContent = profile.cpf ? 'CPF: ' + profile.cpf : 'CPF ainda não informado.';
+    const button = document.createElement('button');
+    button.className = 'button outline';
+    button.textContent = 'Ver agendas (' + profile.booking_count + ')';
+    button.onclick = () => {
+      filters.reset();
+      setTimeout(() => {
+        setClientFilter(profile);
+        showAdminSection(false);
+        loadRequests();
+      },0);
+    };
+    card.append(title,contact,address,cpf,button);
+    list.append(card);
+  }
+}
+
+byId('tab-bookings').onclick = () => showAdminSection(false);
+byId('tab-users').onclick = () => showAdminSection(true);
+byId('users-prev').onclick = () => { usersOffset = Math.max(0, usersOffset - 25); loadUsers(); };
+byId('users-next').onclick = () => { usersOffset += 25; loadUsers(); };
+
+submit('booking-profile', async ({cpf, ...fields}) => {
+  const profile = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value.trim()]));
+  const {error} = await db.from('booking_profiles').upsert({...profile, cpf: cpf.replace(/\D/g, '')});
+  if (error) {
+    notice.textContent = error.code === '23514' ? 'Confira o CPF e os dados do endereço.' : 'Não foi possível salvar o cadastro.';
+    return;
+  }
+  notice.textContent = 'Cadastro completo. Escolha uma data para solicitar sua reserva.';
+  byId('booking-profile').reset();
+  byId('booking-profile').hidden = true;
+  byId('request').hidden = false;
+});
+
+async function saveRequest(entry, note, form) {
+  if (!chosen) return;
+  const bookingForm = form ?? byId('request');
+  const date = chosen;
+  const {data,error} = await db.from('booking_requests').insert({...entry,event_date:date}).select('id').single();
+  if (error) {
+    notice.textContent = error.code === '23505' ? 'Esta data já está ocupada ou já existe um pedido seu para ela.' : error.message === 'Esta data já está indisponível.' ? error.message : 'Não foi possível salvar. Confira os dados e tente novamente.';
+  } else {
+    let noteFailed = false;
+    if (note) {
+      try {
+        const result = await db.from('booking_admin_notes').upsert({booking_id:data.id,body:note});
+        noteFailed = Boolean(result.error);
+      } catch {
+        noteFailed = true;
+      }
+    }
+    notice.textContent = noteFailed ? 'Evento confirmado. Salve a observação pelo painel, pois ela não foi gravada.' : entry.status === 'blocked' ? 'Data bloqueada.' : entry.status === 'confirmed' ? 'Evento confirmado.' : 'Solicitação enviada. Aguarde a confirmação.';
+    bookingForm.reset();
+    eventType.dispatchEvent(new Event('change'));
+    selectDate(undefined);
+  }
   await Promise.all([loadRequests(),renderCalendar()]);
 }
 const eventType = byId('event-type');
 const otherEvent = byId('event-other');
+for (const option of [...eventType.options].slice(1)) filters.elements.event.add(option.cloneNode(true));
 eventType.addEventListener('change', () => {
   const isOther = eventType.value === 'other';
   byId('event-other-label').hidden = !isOther;
@@ -312,38 +462,68 @@ eventType.addEventListener('change', () => {
 });
 otherEvent.addEventListener('input', () => otherEvent.setCustomValidity(''));
 
-submit('request', ({event_other, event_type, ...entry}) => {
+submit('request', ({event_other, event_type, admin_note, ...entry}, form) => {
   const description = event_type === 'other' ? (event_other ?? '').trim() : event_type;
   if (!description) {
     otherEvent.setCustomValidity('Escreva o tipo de evento.');
     otherEvent.reportValidity();
     return;
   }
-  return saveRequest({...entry, event_type: description, guests:Number(entry.guests)});
+  return saveRequest({...entry, event_type: description, guests:Number(entry.guests), status:admin ? 'confirmed' : 'pending'}, admin ? admin_note?.trim() : undefined, form);
 });
 byId('block').onclick=async()=>{byId('block').disabled=true;await saveRequest({status:'blocked',event_type:'Bloqueio administrativo',guests:1,contact_name:'Bella Liz',phone:'0000000000'});};
 
 db.auth.onAuthStateChange((_event,session)=>{
+  const call = ++authCall;
   setTimeout(async()=>{
+    if (call !== authCall) return;
+    const previousId = user?.id;
     user=session?.user;
+    if (_event === 'TOKEN_REFRESHED' && user?.id === previousId && !byId('account').hidden) return;
     admin=false;
     requestCall++;
+    usersCall++;
+    usersOffset=0;
+    setClientFilter(undefined);
     byId('auth').hidden=Boolean(user);
     byId('account').hidden=!user;
     byId('requests').hidden=!user;
     byId('admin-tools').hidden=true;
+    byId('admin-tabs').hidden=true;
+    byId('users-list').replaceChildren();
+    showAdminSection(false);
+    byId('request').hidden=true;
+    byId('booking-profile').hidden=true;
     byId('list').removeAttribute('aria-busy');
     listNotice.textContent='';
     byId('list').replaceChildren();
     if(!user) return;
-    const activeId=user.id;
-    byId('request').elements.contact_name.value=user.user_metadata.name??'';
-    byId('request').elements.phone.value=user.user_metadata.phone??'';
-    const {data}=await db.rpc('booking_is_admin');
-    if (user?.id !== activeId) return;
-    admin=data===true;
+    if (user.id !== previousId) {
+      byId('request').reset();
+      byId('booking-profile').reset();
+      eventType.dispatchEvent(new Event('change'));
+    }
+    const [{data:isAdmin},{data:profile,error:profileError}] = await Promise.all([
+      db.rpc('booking_is_admin'),
+      db.from('booking_profiles').select('user_id').eq('user_id',user.id).maybeSingle()
+    ]);
+    if (call !== authCall) return;
+    admin=isAdmin===true;
+    const request = byId('request');
+    const profileRequired = !admin && !profile;
+    byId('booking-profile').hidden=!profileRequired;
+    request.hidden=profileRequired;
+    if (profileError && !admin) notice.textContent = 'Não foi possível conferir seu cadastro. Tente recarregar a página.';
+    if (!admin && user.id !== previousId) {
+      request.elements.contact_name.value=user.user_metadata.name??'';
+      request.elements.phone.value=user.user_metadata.phone??'';
+    }
+    request.elements.admin_note.disabled=!admin;
+    byId('new-notes-label').hidden=!admin;
+    byId('send').textContent=admin?'Confirmar reserva direto':'Solicitar reserva';
     byId('admin-tools').hidden=!admin;
-    byId('list-title').textContent=admin?'Painel de reservas':'Minhas solicitações';
+    byId('admin-tabs').hidden=!admin;
+    byId('list-title').textContent=admin?'Painel administrativo':'Minhas solicitações';
     loadRequests();
   },0);
 });

@@ -65,3 +65,12 @@
   font-weight: 700;
 }
 .login-error:focus-visible { outline: 2px solid #b24444; outline-offset: 2px; }
+
+.agenda [hidden] {display:none!important}
+.admin-tabs {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.admin-tabs [aria-pressed="true"] {background:var(--ink);color:white}
+#users-list {display:grid;gap:12px}
+#users-list .button {margin-top:8px}
+.agenda textarea {display:block;width:100%;min-height:70px;resize:vertical;border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:8px;font:inherit}
+.agenda .booking-row form {max-width:600px}
+.agenda input:disabled,.agenda select:disabled {opacity:.65}
