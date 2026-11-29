@@ -84,3 +84,8 @@
 .booking-details summary {display:list-item;text-decoration:underline;text-underline-offset:3px;font-weight:700;padding:3px 0}
 .booking-details form {margin:4px 0 0;justify-items:start}
 .booking-details label {width:100%}
+
+.booking-summary {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;margin-block:12px}
+.booking-summary > div {padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff2ce}
+.booking-summary strong {display:block;margin-top:4px;overflow-wrap:anywhere}
+.booking-whatsapp {justify-self:start;min-height:38px;padding:6px 12px;font-size:.875rem;color:#174727;background:#ddf5e2;border-color:#7eb68b}

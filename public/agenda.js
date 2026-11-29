@@ -15,6 +15,7 @@ let user;
 let admin;
 let availabilityCall = 0;
 let requestCall = 0;
+let summaryCall = 0;
 let usersCall = 0;
 let authCall = 0;
 let usersOffset = 0;
@@ -251,7 +252,23 @@ function bookingCard(entry, canManage) {
     const summary = document.createElement('summary');
     summary.textContent = 'Observações internas';
     details.append(summary, bookingNotes(entry));
-    row.append(contact, details);
+    row.append(contact, details, paymentPanel(entry));
+  }
+
+  if (canManage && entry.status !== 'blocked') {
+    const number = entry.phone.replace(/\D/g, '');
+    const whatsapp = /^[0-9]{10,11}$/.test(number) ? '55' + number : /^55[0-9]{10,11}$/.test(number) ? number : '';
+    if (whatsapp && !/^0+$/.test(number)) {
+      const link = document.createElement('a');
+      link.className = 'button outline booking-whatsapp';
+      link.textContent = 'Chamar no WhatsApp';
+      link.href = 'https://wa.me/' + whatsapp + '?text=' + encodeURIComponent(
+        'Olá! Aqui é do Espaço Bella Liz. Podemos conversar sobre seu evento de ' + dateLabel(entry.event_date) + '?'
+      );
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      row.append(link);
+    }
   }
 
   const actions = canManage ? [
@@ -282,10 +299,11 @@ async function loadRequests() {
   const activeId = user?.id;
   if (!activeId) return;
   const canManage = admin;
+  if (canManage) loadSummary();
   const container = byId('list');
   const {date, event, status} = values(filters);
   container.setAttribute('aria-busy', 'true');
-  const fields = canManage ? '*,booking_admin_notes(body)' : '*';
+  const fields = canManage ? '*,booking_admin_notes(body),booking_payments(total_cents,deposit_cents)' : '*';
   let query = db.from('booking_requests').select(fields).order('event_date').order('created_at').order('id');
   if (canManage) {
     if (date) query = query.eq('event_date', date);
@@ -307,6 +325,81 @@ async function loadRequests() {
   const cards = document.createDocumentFragment();
   for (const entry of unique.values()) cards.append(bookingCard(entry, canManage));
   container.replaceChildren(cards);
+}
+
+async function loadSummary() {
+  const call = ++summaryCall;
+  const {data, error} = await db.rpc('booking_admin_summary');
+  if (call !== summaryCall || !admin) return;
+  byId('booking-summary').hidden = false;
+  byId('summary-pending').textContent = error || !data ? '—' : data.pending;
+  byId('summary-upcoming').textContent = error || !data ? '—' : data.upcoming;
+  byId('summary-next').textContent = error || !data ? 'Indisponível' : data.next
+    ? dateLabel(data.next.date) + ' · ' + data.next.type : 'Nenhuma festa confirmada';
+}
+
+const brl = new Intl.NumberFormat('pt-BR', {style:'currency', currency:'BRL'});
+function paymentPanel(entry) {
+  const saved = entry.booking_payments?.[0] ?? entry.booking_payments;
+  const details = document.createElement('details');
+  details.className = 'booking-details';
+  const summary = document.createElement('summary');
+  const showBalance = (total, deposit) => {
+    summary.textContent = total == null ? 'Valores da reserva' : 'Falta receber ' + brl.format((total - deposit) / 100);
+  };
+  showBalance(saved?.total_cents, saved?.deposit_cents);
+
+  const form = document.createElement('form');
+  const inputFor = (title, amount) => {
+    const label = document.createElement('label');
+    label.textContent = title;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = '0';
+    input.max = '1000000';
+    input.step = '0.01';
+    input.value = amount == null ? '' : (amount / 100).toFixed(2);
+    label.append(input);
+    form.append(label);
+    return input;
+  };
+  const total = inputFor('Valor combinado (R$)', saved?.total_cents);
+  total.required = true;
+  const deposit = inputFor('Sinal recebido (R$)', saved?.deposit_cents);
+  const balance = document.createElement('p');
+  balance.setAttribute('aria-live', 'polite');
+  const cents = (input) => Math.round(Number(input.value) * 100);
+  form.addEventListener('input', () => {
+    deposit.setCustomValidity(cents(deposit) > cents(total) ? 'O sinal não pode ser maior que o valor combinado.' : '');
+    balance.textContent = total.value && deposit.validity.valid
+      ? 'Valor restante: ' + brl.format((cents(total) - cents(deposit)) / 100) : '';
+  });
+  form.dispatchEvent(new Event('input'));
+
+  const button = document.createElement('button');
+  button.className = 'button outline';
+  button.textContent = 'Salvar valores';
+  const feedback = document.createElement('p');
+  feedback.setAttribute('role','status');
+  form.append(balance, button, feedback);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled || !form.reportValidity()) return;
+    const total_cents = cents(total);
+    const deposit_cents = cents(deposit);
+    button.disabled = true;
+    try {
+      const {error} = await db.from('booking_payments').upsert({booking_id:entry.id,total_cents,deposit_cents});
+      if (!error) showBalance(total_cents, deposit_cents);
+      feedback.textContent = error ? 'Não foi possível salvar os valores.' : 'Valores salvos.';
+    } catch {
+      feedback.textContent = 'Falha de conexão. Tente novamente.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+  details.append(summary, form);
+  return details;
 }
 
 function bookingNotes(entry) {
@@ -472,6 +565,8 @@ db.auth.onAuthStateChange((_event,session)=>{
     user=session?.user;
     if (_event === 'TOKEN_REFRESHED' && user?.id === previousId && !byId('account').hidden) return;
     admin=false;
+    summaryCall++;
+    byId('booking-summary').hidden=true;
     requestCall++;
     usersCall++;
     usersOffset=0;

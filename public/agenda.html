@@ -102,6 +102,11 @@
 <div class="admin-tabs"><button type="button" class="button outline" id="users-prev">Anterior</button><button type="button" class="button outline" id="users-next">Próxima</button></div>
 </section>
 <div id="bookings-view">
+<div id="booking-summary" class="booking-summary" aria-label="Resumo das reservas" hidden>
+  <div><span>Pedidos pendentes</span><strong id="summary-pending">—</strong></div>
+  <div><span>Próxima festa confirmada</span><strong id="summary-next">—</strong></div>
+  <div><span>Festas nos próximos 7 dias</span><strong id="summary-upcoming">—</strong></div>
+</div>
 <div id="admin-tools" hidden>
 <form id="booking-filters" aria-label="Filtros de reservas">
   <label>Data<input type="date" name="date"></label>
